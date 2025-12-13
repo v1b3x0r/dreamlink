@@ -1,0 +1,5 @@
+// DreamFlow: Sample Definition
+// This logic defines how the garden feels.
+when env.tension > 0.8 always leadsTo orz.panic()
+when ground.moisture < 10 often leadsTo sky.cloud.gather()
+when ground.probe_1.val > 200 sometimes leadsTo emergence.fire_spirit.spawn()

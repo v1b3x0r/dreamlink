@@ -1,0 +1,38 @@
+{
+  "id": "orz",
+  "name": "Orz",
+  "type": "organic.seed",
+  "description": "A tiny seed that bows to the ground.",
+  "features": {
+    "communication": true,
+    "emotions": true
+  },
+  "state": {
+    "activity": "sleeping"
+  },
+  "behavior": {
+    "triggers": [
+      {
+        "when": "ground.{{id}}.val > 120",
+        "then": [
+          "say(proto): '...hot...'",
+          "mod.emotion: arousal +0.2"
+        ]
+      },
+      {
+        "when": "ground.{{id}}.drift > 5",
+        "then": [
+          "say(emoji): '?!'",
+          "mod.emotion: tension +0.3"
+        ]
+      },
+      {
+        "when": "env.time.every(10s)",
+        "then": [
+          "say(proto): 'orz...'",
+           "mod.emotion: valence +0.1"
+        ]
+      }
+    ]
+  }
+}

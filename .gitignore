@@ -1,0 +1,4 @@
+node_modules/
+worldlog/
+*.log
+.DS_Store

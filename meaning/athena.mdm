@@ -1,0 +1,27 @@
+{
+  "id": "athena",
+  "name": "Athena",
+  "type": "ai.lexicon",
+  "description": "Translator and Guardian of Meanings.",
+  "features": {
+    "communication": true
+  },
+  "behavior": {
+    "triggers": [
+      {
+        "when": "mention(orz)",
+        "then": [
+            "say(short): 'Seed is active.'",
+            "log: 'Observed activity in the garden.'"
+        ]
+      },
+      {
+        "when": "env.tension > 0.5",
+        "then": [
+            "say(short): 'Stabilizing...'",
+            "broadcast: 'env.tension = 0.4'"
+        ]
+      }
+    ]
+  }
+}
