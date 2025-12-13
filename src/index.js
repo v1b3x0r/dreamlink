@@ -1,4 +1,21 @@
 #!/usr/bin/env node
+
+// === GLOBAL ERROR HANDLERS (must be first) ===
+process.on('uncaughtException', (err) => {
+    // Try to restore terminal before logging
+    process.stdout.write('\x1b[?1049l'); // Exit alternate screen
+    process.stdout.write('\x1b[?25h');   // Show cursor
+    console.error('\n[FATAL] Uncaught Exception:', err);
+    process.exit(1);
+});
+
+process.on('unhandledRejection', (reason) => {
+    process.stdout.write('\x1b[?1049l');
+    process.stdout.write('\x1b[?25h');
+    console.error('\n[FATAL] Unhandled Rejection:', reason);
+    process.exit(1);
+});
+
 import express from 'express';
 import { World } from '@v1b3x0r/mds-core';
 import fs from 'fs';
@@ -14,7 +31,8 @@ const MEANING_DIR = args.find(a => a.startsWith('--materials='))?.split('=')[1] 
 const LOG_DIR = args.find(a => a.startsWith('--export='))?.split('=')[1] || './worldlog';
 const IS_HEADLESS = args.includes('--headless');
 
-console.log(`[DEBUG] Index.js loaded. Headless=${IS_HEADLESS}`);
+// Debug logs (uncomment for troubleshooting)
+// console.log(`[DEBUG] Index.js loaded. Headless=${IS_HEADLESS}`);
 
 // Ensure Log Dir
 if (!fs.existsSync(LOG_DIR)) fs.mkdirSync(LOG_DIR, { recursive: true });
@@ -162,6 +180,16 @@ let loader; // Declare loader at module scope
                 dashboard.screen.render();
             }
         });
+
+        // Graceful shutdown
+        const shutdown = () => {
+            dashboard.log('[System] Shutting down...');
+            if (dashboard.destroy) dashboard.destroy();
+            process.exit(0);
+        };
+
+        process.on('SIGINT', shutdown);
+        process.on('SIGTERM', shutdown);
 
     } catch (err) {
         console.error("[FATAL] Oracle Crashed:", err);
