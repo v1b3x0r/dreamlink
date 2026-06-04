@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="th" class="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>DreamLink Signal Scope</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  /* only what Tailwind utilities can't express: the live-pulse glow */
+  #pulse.live { background: #46ff7a; box-shadow: 0 0 12px #46ff7a; }
+</style>
+</head>
+<body class="m-0 font-mono bg-[#0a0e0a] text-[#b8ffc8]">
+<header class="flex items-center gap-3 px-4 py-2.5 border-b border-[#1d3a24]">
+  <div id="pulse" class="w-2.5 h-2.5 rounded-full bg-[#2f6b3d] transition-all duration-150"></div>
+  <div id="status" class="text-[13px] text-[#7fd99a]">ยังไม่มีสัญญาณ... กำลังฟังอยู่</div>
+</header>
+<main class="flex h-[calc(100vh-43px)]">
+  <canvas id="scope" class="flex-1 block bg-[#060906]"></canvas>
+  <aside class="w-80 border-l border-[#1d3a24] p-2.5 overflow-auto text-xs">
+    <h2 class="text-xs text-[#7fd99a] mt-1 mb-2 font-semibold">JSON ดิบล่าสุด</h2>
+    <pre id="raw" class="whitespace-pre-wrap break-words bg-[#0c140d] border border-[#1d3a24] p-2 rounded-md text-[#cfeede]">—</pre>
+  </aside>
+</main>
+<div id="empty" class="absolute inset-x-0 top-[43px] text-center mt-[40vh] text-[#4f7a5c] mr-80">ยังไม่มีสัญญาณ</div>
+
+<script>
+const WINDOW_MS = 30000;      // show last 30s on screen
+const CAP = 600;              // max points kept per channel in-page
+const COLORS = ['#46ff7a','#5cc8ff','#ffd24a','#ff7ad9','#b98cff','#ff9a5c','#7affd0','#ff6b6b'];
+
+const channels = new Map();   // id -> { points: [{t,value,anomaly}], color }
+let lastPacketAt = 0;
+let colorIdx = 0;
+
+const canvas = document.getElementById('scope');
+const ctx = canvas.getContext('2d');
+const pulse = document.getElementById('pulse');
+const statusEl = document.getElementById('status');
+const rawEl = document.getElementById('raw');
+const emptyEl = document.getElementById('empty');
+
+function resize() {
+  canvas.width = canvas.clientWidth * devicePixelRatio;
+  canvas.height = canvas.clientHeight * devicePixelRatio;
+}
+window.addEventListener('resize', resize);
+resize();
+
+function ensureChannel(id) {
+  if (!channels.has(id)) {
+    channels.set(id, { points: [], color: COLORS[colorIdx++ % COLORS.length] });
+  }
+  return channels.get(id);
+}
+
+function pushPoint(id, point) {
+  const ch = ensureChannel(id);
+  ch.points.push(point);
+  if (ch.points.length > CAP) ch.points.shift();
+}
+
+const es = new EventSource('/stream');
+es.onmessage = (e) => {
+  const msg = JSON.parse(e.data);
+  if (msg.type === 'backlog') {
+    for (const [id, ring] of Object.entries(msg.channels)) {
+      for (const p of ring) pushPoint(id, p);
+    }
+  } else if (msg.type === 'sample') {
+    const { probeId, t, readings, anomaly } = msg.sample;
+    for (const [key, value] of Object.entries(readings)) {
+      if (typeof value !== 'number' || !isFinite(value)) continue;
+      pushPoint(`${probeId}.${key}`, { t, value, anomaly });
+    }
+    lastPacketAt = performance.now();
+    rawEl.textContent = JSON.stringify(msg.sample, null, 2);
+    pulse.classList.add('live');
+    setTimeout(() => pulse.classList.remove('live'), 150);
+  }
+};
+
+function draw() {
+  const now = Date.now();
+  const W = canvas.width, H = canvas.height;
+  ctx.clearRect(0, 0, W, H);
+
+  const ids = [...channels.keys()];
+  emptyEl.style.display = ids.length ? 'none' : 'block';
+
+  if (lastPacketAt) {
+    const ago = ((performance.now() - lastPacketAt) / 1000).toFixed(1);
+    statusEl.textContent = `● กำลังฟัง · สัญญาณล่าสุด ${ago} วินาทีที่แล้ว`;
+  }
+
+  // grid
+  ctx.strokeStyle = 'rgba(70,255,122,0.06)';
+  ctx.lineWidth = 1;
+  for (let gx = 0; gx <= 6; gx++) {
+    const x = (gx / 6) * W;
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+  }
+
+  const laneH = H / Math.max(ids.length, 1);
+  ids.forEach((id, li) => {
+    const ch = channels.get(id);
+    const pts = ch.points.filter(p => p.t >= now - WINDOW_MS);
+    const top = li * laneH;
+    ctx.fillStyle = ch.color;
+    ctx.font = `${12 * devicePixelRatio}px ui-monospace, monospace`;
+    ctx.fillText(id, 8 * devicePixelRatio, top + 16 * devicePixelRatio);
+
+    if (pts.length < 2) return;
+    let min = Infinity, max = -Infinity;
+    for (const p of pts) { if (p.value < min) min = p.value; if (p.value > max) max = p.value; }
+    if (min === max) { min -= 1; max += 1; }
+    const pad = laneH * 0.22;
+    const y = v => top + laneH - pad - ((v - min) / (max - min)) * (laneH - 2 * pad);
+    const x = t => ((t - (now - WINDOW_MS)) / WINDOW_MS) * W;
+
+    ctx.beginPath();
+    pts.forEach((p, i) => { const px = x(p.t), py = y(p.value); i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
+    ctx.strokeStyle = ch.color; ctx.lineWidth = 1.5 * devicePixelRatio;
+    ctx.shadowColor = ch.color; ctx.shadowBlur = 6;
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+
+    ctx.fillStyle = '#ff5252';
+    for (const p of pts) {
+      if (!p.anomaly) continue;
+      ctx.beginPath(); ctx.arc(x(p.t), y(p.value), 3 * devicePixelRatio, 0, Math.PI * 2); ctx.fill();
+    }
+
+    const latest = pts[pts.length - 1];
+    ctx.fillStyle = ch.color;
+    ctx.fillText(latest.value.toFixed(1), W - 60 * devicePixelRatio, top + 16 * devicePixelRatio);
+  });
+
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+</script>
+</body>
+</html>
