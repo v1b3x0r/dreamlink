@@ -24,12 +24,16 @@ import os from 'os';
 
 import { DreamLogger } from './utils/DreamLogger.js';
 import { MaterialLoader } from './utils/MaterialLoader.js';
+import { SignalBuffer } from './scope/SignalBuffer.js';
+import { ScopeServer } from './scope/ScopeServer.js';
 
 // === CLI ARGS ===
 const args = process.argv.slice(2);
 const MEANING_DIR = args.find(a => a.startsWith('--materials='))?.split('=')[1] || './meaning';
 const LOG_DIR = args.find(a => a.startsWith('--export='))?.split('=')[1] || './worldlog';
 const IS_HEADLESS = args.includes('--headless');
+const SCOPE_ENABLED = args.includes('--scope');
+const SCOPE_CAP = parseInt(args.find(a => a.startsWith('--scope-buffer='))?.split('=')[1] || '600', 10);
 
 // Debug logs (uncomment for troubleshooting)
 // console.log(`[DEBUG] Index.js loaded. Headless=${IS_HEADLESS}`);
@@ -124,8 +128,15 @@ let loader; // Declare loader at module scope
         const PORT = 3000;
         app.use(express.json());
 
+        let scopeServer = null;
+        if (SCOPE_ENABLED) {
+            const signalBuffer = new SignalBuffer({ capacity: SCOPE_CAP });
+            scopeServer = new ScopeServer(app, signalBuffer);
+            dashboard.log(`[Scope] Signal Scope enabled (buffer=${SCOPE_CAP}). Open http://localhost:${PORT}/`);
+        }
+
         app.post('/report', (req, res) => {
-            const { probeId, timestamp, semanticValue, localBaseline, drift } = req.body;
+            const { probeId, timestamp, semanticValue, localBaseline, drift, readings } = req.body;
             if (!probeId) return res.status(400).send({ error: "No ID" });
 
             // A. Visual Update
@@ -151,6 +162,24 @@ let loader; // Declare loader at module scope
 
             // DIRECT RUNTIME TRIGGER (Bypass World Event Bus to ensure speed/reliability)
             if (loader) loader.evaluateRules(packet);
+
+            // Scope feed (debug instrument; never affects interpretation)
+            if (scopeServer) {
+                try {
+                    const safe = probeId.replace(/-/g, '_');
+                    const waveReadings = readings && typeof readings === 'object'
+                        ? readings
+                        : { val: semanticValue, drift };
+                    scopeServer.record({
+                        probeId: safe,
+                        t: timestamp || Date.now(),
+                        readings: waveReadings,
+                        anomaly: Math.abs(drift) > 5.0
+                    });
+                } catch (e) {
+                    dashboard.log(`[Scope] record skipped: ${e.message}`);
+                }
+            }
 
             res.send({ status: "acknowledged", globalBaseline });
         });
