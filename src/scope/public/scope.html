@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="th" class="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>DreamLink Signal Scope</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  /* only what Tailwind utilities can't express: the live-pulse glow */
+  #pulse.live { background: #46ff7a; box-shadow: 0 0 12px #46ff7a; }
+</style>
+</head>
+<body class="m-0 font-mono bg-[#0a0e0a] text-[#b8ffc8]">
+<header class="flex items-center gap-3 px-4 py-2.5 border-b border-[#1d3a24]">
+  <div id="pulse" class="w-2.5 h-2.5 rounded-full bg-[#2f6b3d] transition-all duration-150"></div>
+  <div id="status" class="text-[13px] text-[#7fd99a]">ยังไม่มีสัญญาณ... กำลังฟังอยู่</div>
+</header>
+
+<!-- one column per probe; columns are created automatically as probes appear -->
+<main id="cols" class="flex h-[calc(100vh-43px)] divide-x divide-[#1d3a24]"></main>
+<div id="empty" class="absolute inset-0 top-[43px] flex items-center justify-center text-[#4f7a5c]">ยังไม่มีสัญญาณ</div>
+
+<script>
+const CAP = 600;              // max points kept per channel in-page
+const COLORS = ['#46ff7a','#5cc8ff','#ffd24a','#ff7ad9','#b98cff','#ff9a5c','#7affd0','#ff6b6b',
+                '#9aff58','#58c5ff','#ffb347','#ff6fae','#caa6ff','#6affc0'];
+
+// probeId -> { canvas, ctx, rawEl, channels: Map(key -> {points, color}), colorIdx }
+const probes = new Map();
+let lastPacketAt = 0;
+
+const colsEl = document.getElementById('cols');
+const pulse = document.getElementById('pulse');
+const statusEl = document.getElementById('status');
+const emptyEl = document.getElementById('empty');
+
+function ensureProbe(probeId) {
+  if (probes.has(probeId)) return probes.get(probeId);
+
+  const col = document.createElement('section');
+  col.className = 'flex-1 min-w-0 flex flex-col';
+  // static structure only — no user data in innerHTML (avoids XSS via probeId)
+  col.innerHTML = `
+    <div class="title px-3 py-2 text-[13px] font-semibold text-[#7fd99a] border-b border-[#1d3a24]"></div>
+    <canvas class="flex-1 block bg-[#060906] min-h-0"></canvas>
+    <details open class="border-t border-[#1d3a24]">
+      <summary class="px-3 py-1.5 text-[11px] text-[#7fd99a] cursor-pointer select-none">JSON ดิบล่าสุด</summary>
+      <pre class="raw whitespace-pre-wrap break-words bg-[#0c140d] m-0 px-3 py-2 text-[11px] text-[#cfeede] max-h-48 overflow-auto">—</pre>
+    </details>`;
+  // probeId is sensor-controlled → set as text, never as HTML
+  col.querySelector('.title').textContent = probeId;
+  colsEl.appendChild(col);
+
+  const probe = {
+    canvas: col.querySelector('canvas'),
+    rawEl: col.querySelector('.raw'),
+    channels: new Map(),
+    colorIdx: 0
+  };
+  probe.ctx = probe.canvas.getContext('2d');
+  probes.set(probeId, probe);
+  return probe;
+}
+
+function ensureChannel(probe, key) {
+  if (!probe.channels.has(key)) {
+    probe.channels.set(key, { points: [], color: COLORS[probe.colorIdx++ % COLORS.length] });
+  }
+  return probe.channels.get(key);
+}
+
+function pushPoint(probeId, key, point) {
+  const probe = ensureProbe(probeId);
+  const ch = ensureChannel(probe, key);
+  ch.points.push(point);
+  if (ch.points.length > CAP) ch.points.shift();
+}
+
+// channelId from the server is "{probeId}.{key}" — split on the FIRST dot
+function splitChannelId(id) {
+  const i = id.indexOf('.');
+  return [id.slice(0, i), id.slice(i + 1)];
+}
+
+const es = new EventSource('/stream');
+es.onmessage = (e) => {
+  const msg = JSON.parse(e.data);
+  if (msg.type === 'backlog') {
+    for (const [id, ring] of Object.entries(msg.channels)) {
+      const [probeId, key] = splitChannelId(id);
+      for (const p of ring) pushPoint(probeId, key, p);
+    }
+  } else if (msg.type === 'sample') {
+    const { probeId, t, readings, anomaly } = msg.sample;
+    for (const [key, value] of Object.entries(readings)) {
+      if (typeof value !== 'number' || !isFinite(value)) continue;
+      pushPoint(probeId, key, { t, value, anomaly });
+    }
+    ensureProbe(probeId).rawEl.textContent = JSON.stringify(msg.sample, null, 2);
+    lastPacketAt = performance.now();
+    pulse.classList.add('live');
+    setTimeout(() => pulse.classList.remove('live'), 150);
+  }
+};
+
+function resize(probe) {
+  const c = probe.canvas;
+  const w = c.clientWidth * devicePixelRatio, h = c.clientHeight * devicePixelRatio;
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+}
+
+function drawProbe(probe) {
+  resize(probe);
+  const ctx = probe.ctx, W = probe.canvas.width, H = probe.canvas.height;
+  ctx.clearRect(0, 0, W, H);
+
+  const keys = [...probe.channels.keys()];
+  if (keys.length === 0) return;
+
+  // auto-fit the time axis to this probe's data (works for fast OR slow feeds)
+  let tMin = Infinity, tMax = -Infinity;
+  for (const k of keys) for (const p of probe.channels.get(k).points) {
+    if (p.t < tMin) tMin = p.t;
+    if (p.t > tMax) tMax = p.t;
+  }
+  const tSpan = Math.max(tMax - tMin, 1);
+  const padL = 8 * devicePixelRatio, padR = 56 * devicePixelRatio;
+  const x = t => padL + ((t - tMin) / tSpan) * (W - padL - padR);
+
+  // faint vertical grid
+  ctx.strokeStyle = 'rgba(70,255,122,0.06)'; ctx.lineWidth = 1;
+  for (let gx = 0; gx <= 6; gx++) { const gxx = (gx / 6) * W; ctx.beginPath(); ctx.moveTo(gxx, 0); ctx.lineTo(gxx, H); ctx.stroke(); }
+
+  const laneH = H / keys.length;
+  keys.forEach((key, li) => {
+    const ch = probe.channels.get(key);
+    const pts = ch.points;
+    const top = li * laneH;
+    ctx.fillStyle = ch.color;
+    ctx.font = `${12 * devicePixelRatio}px ui-monospace, monospace`;
+    ctx.fillText(key, 8 * devicePixelRatio, top + 14 * devicePixelRatio);
+
+    if (pts.length === 0) return;
+    let min = Infinity, max = -Infinity;
+    for (const p of pts) { if (p.value < min) min = p.value; if (p.value > max) max = p.value; }
+    if (min === max) { min -= 1; max += 1; }
+    const pad = laneH * 0.24;
+    const y = v => top + laneH - pad - ((v - min) / (max - min)) * (laneH - 2 * pad);
+
+    if (pts.length === 1) {
+      const p = pts[0];
+      ctx.fillStyle = ch.color;
+      ctx.beginPath(); ctx.arc(x(p.t), y(p.value), 3 * devicePixelRatio, 0, Math.PI * 2); ctx.fill();
+    } else {
+      ctx.beginPath();
+      pts.forEach((p, i) => { const px = x(p.t), py = y(p.value); i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
+      ctx.strokeStyle = ch.color; ctx.lineWidth = 1.5 * devicePixelRatio;
+      ctx.shadowColor = ch.color; ctx.shadowBlur = 6; ctx.stroke(); ctx.shadowBlur = 0;
+    }
+
+    ctx.fillStyle = '#ff5252';
+    for (const p of pts) {
+      if (!p.anomaly) continue;
+      ctx.beginPath(); ctx.arc(x(p.t), y(p.value), 3 * devicePixelRatio, 0, Math.PI * 2); ctx.fill();
+    }
+
+    const latest = pts[pts.length - 1];
+    ctx.fillStyle = ch.color;
+    ctx.fillText(latest.value.toFixed(1), W - 50 * devicePixelRatio, top + 14 * devicePixelRatio);
+  });
+}
+
+function draw() {
+  emptyEl.style.display = probes.size ? 'none' : 'flex';
+  if (lastPacketAt) {
+    const ago = ((performance.now() - lastPacketAt) / 1000).toFixed(1);
+    statusEl.textContent = `● กำลังฟัง · ${probes.size} แหล่ง · สัญญาณล่าสุด ${ago} วินาทีที่แล้ว`;
+  }
+  for (const probe of probes.values()) drawProbe(probe);
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+</script>
+</body>
+</html>

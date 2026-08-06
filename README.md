@@ -79,3 +79,17 @@ If a tree falls in the forest and no IoT sensor logs it, it's a missing data poi
 If a tree falls and GroundSense is listening, **the Forest feels grief.**
 
 *Built with love for the Dreamers.*
+
+---
+
+## Signal Scope (debug)
+
+Watch incoming sensor signals as live waves in the browser — useful for verifying a sensor (e.g. a creek water-level probe) is reporting all its values before you trust the interpretation.
+
+```bash
+node src/index.js --headless --scope     # start Oracle with the scope
+# open http://localhost:3000/
+node tools/feed.mjs                       # optional: simulate a sensor (no hardware)
+```
+
+Any numeric field in the posted JSON (`readings: { level, temp, ... }`) becomes its own wave automatically. Legacy `semanticValue` packets still work.
